@@ -1020,38 +1020,6 @@ input:focus-visible {
   margin-bottom: 4px;
 }
 
-.atlas-anchor-editor code {
-  display: block;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  word-break: break-all;
-  margin-bottom: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
-.atlas-editor-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 9px;
-  font-size: 11.5px;
-  font-weight: 500;
-  background: var(--bg-active);
-  color: var(--text-inverse);
-  border-radius: var(--radius-sm);
-  text-decoration: none;
-  transition: opacity 140ms ease;
-}
-
-.atlas-editor-btn:hover {
-  opacity: 0.88;
-}
-
-.atlas-editor-hint {
-  margin-top: 5px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
 .atlas-anchor-snippet pre {
   margin: 4px 0 6px 0;
   padding: 8px 10px;

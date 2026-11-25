@@ -7,11 +7,11 @@ import {
   MIN_DEPTH,
   MAX_DEPTH,
   SCORE_OPTIONS,
-  scoreToDepth,
-  depthToScore,
+  targetDepthOf,
+  roundDepth,
+  normalizeModel,
   ancestorKeys,
   writeBackWeight,
-  nearestOption,
   resolveEstimate,
   recordScore,
   catalogAtlas,
@@ -29,15 +29,33 @@ function fresh() {
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
-test('深度与评分互为反函数，且夹在 2–6 阶', () => {
+test('五档体感是相对本张图的偏移，且夹在 2–6 阶', () => {
+  assert.equal(targetDepthOf(2, 4), 3, '2 分：退一阶');
+  assert.equal(targetDepthOf(4, 4), 4, '4 分：正合适，保持');
+  assert.equal(targetDepthOf(6, 4), 5, '6 分：再深一阶');
+  assert.equal(targetDepthOf(8, 3), 5, '8 分：跳过铺垫，深两阶');
+  assert.equal(targetDepthOf(10, 2), 5, '10 分：深三阶');
+  assert.equal(targetDepthOf(2, MIN_DEPTH), MIN_DEPTH);
+  assert.equal(targetDepthOf(10, MAX_DEPTH), MAX_DEPTH);
+  assert.equal(targetDepthOf(7, 3), null);
   for (const s of SCORE_OPTIONS) {
-    const d = scoreToDepth(s);
-    assert.ok(d >= MIN_DEPTH && d <= MAX_DEPTH, `${s} 分 → ${d} 阶越界`);
-    assert.equal(d, s / 2 + 1);
+    for (let d = MIN_DEPTH; d <= MAX_DEPTH; d++) {
+      const t = targetDepthOf(s, d);
+      assert.ok(t >= MIN_DEPTH && t <= MAX_DEPTH, `${d} 阶图 ${s} 分 → ${t} 阶越界`);
+    }
   }
-  assert.equal(scoreToDepth(0), MIN_DEPTH);
-  assert.equal(scoreToDepth(99), MAX_DEPTH);
-  assert.equal(depthToScore(3), 4);
+});
+
+test('回归：深图上选「正合适」不会被降档', () => {
+  const { profile } = fresh();
+  recordScore(profile, { key: '金融/投资/期权', score: 4, depth: 5 });
+  assert.equal(resolveEstimate(profile, '金融/投资/期权').recommendedDepth, 5);
+});
+
+test('回归：「退一阶」只退一阶', () => {
+  const { profile } = fresh();
+  recordScore(profile, { key: '金融', score: 2, depth: 6 });
+  assert.equal(resolveEstimate(profile, '金融').recommendedDepth, 5);
 });
 
 test('祖先链由细到粗，单段 key 只有自身', () => {
@@ -52,66 +70,47 @@ test('回写权重每上一级折半', () => {
   assert.equal(writeBackWeight(2), 0.25);
 });
 
-test('吸附到最近的合法档位，中点取下限', () => {
-  assert.equal(nearestOption(5.33), 6);
-  assert.equal(nearestOption(3.4), 4);
-  assert.equal(nearestOption(5), 4);
-  assert.equal(nearestOption(0), 2);
-  assert.equal(nearestOption(99), 10);
+test('加权深度取整：正好 .5 取下限，越界夹回 2–6', () => {
+  assert.equal(roundDepth(4.5), 4);
+  assert.equal(roundDepth(4.51), 5);
+  assert.equal(roundDepth(3.33), 3);
+  assert.equal(roundDepth(0), MIN_DEPTH);
+  assert.equal(roundDepth(99), MAX_DEPTH);
 });
 
-test('恰好测到上限不算顶格：这张图对学习者偏难', () => {
+test('连续两次「想再深一阶」能读出进步', () => {
   const { profile } = fresh();
-  // depth 3 → 上限 4 分
-  const { censored } = recordScore(profile, { key: '餐饮/厨师/粤菜', score: 4, depth: 3 });
-  assert.equal(censored, false);
+  recordScore(profile, { key: '餐饮/厨师/粤菜', score: 6, depth: 3, at: '2026-01-01T00:00:00Z' });
+  recordScore(profile, { key: '餐饮/厨师/粤菜', score: 6, depth: 4, at: '2026-02-01T00:00:00Z' });
   const est = resolveEstimate(profile, '餐饮/厨师/粤菜');
-  assert.equal(est.estimate, 4);
-  assert.equal(est.recommendedDepth, 3, '恰好测到上限应保持原深度');
-});
-
-test('超过上限才算顶格，且只加深一阶', () => {
-  const { profile } = fresh();
-  const { censored } = recordScore(profile, { key: '餐饮/厨师/粤菜', score: 6, depth: 3 });
-  assert.equal(censored, true);
-  const est = resolveEstimate(profile, '餐饮/厨师/粤菜');
-  assert.equal(est.estimate, 6);
-  assert.equal(est.recommendedDepth, 4, '6 分反解就是 4 阶，不能叠加成 5');
-  assert.equal(est.censored, true);
-});
-
-test('连续两次评分能读出进步（回归：中位数锁死）', () => {
-  const { profile } = fresh();
-  recordScore(profile, { key: '餐饮/厨师/粤菜', score: 4, depth: 3, at: '2026-01-01T00:00:00Z' });
-  recordScore(profile, { key: '餐饮/厨师/粤菜', score: 6, depth: 3, at: '2026-02-01T00:00:00Z' });
-  const est = resolveEstimate(profile, '餐饮/厨师/粤菜');
-  assert.equal(est.estimate, 6, '最近一次高分应主导估计');
-  assert.equal(est.recommendedDepth, 4);
+  // 指向 4、5 阶：(4*0.5 + 5*1) / 1.5 = 4.67 → 5
+  assert.equal(est.recommendedDepth, 5);
+  assert.deepEqual(est.last, { score: 6, depth: 4, at: '2026-02-01T00:00:00Z' });
 });
 
 test('单次跳涨不会一步到顶，历史压住幅度', () => {
   const { profile } = fresh();
-  recordScore(profile, { key: '编程', score: 2, depth: 2, at: '2026-01-01T00:00:00Z' });
-  recordScore(profile, { key: '编程', score: 10, depth: 2, at: '2026-02-01T00:00:00Z' });
-  const est = resolveEstimate(profile, '编程');
-  // (2*0.5 + 10*1) / 1.5 = 7.33 → 8
-  assert.equal(est.estimate, 8, '一次跳涨只到 8，需要连续两次才到 10');
+  recordScore(profile, { key: '编程', score: 4, depth: 3, at: '2026-01-01T00:00:00Z' });
+  recordScore(profile, { key: '编程', score: 10, depth: 3, at: '2026-02-01T00:00:00Z' });
+  // 指向 3、6 阶：(3*0.5 + 6*1) / 1.5 = 5
+  assert.equal(resolveEstimate(profile, '编程').recommendedDepth, 5);
 });
 
-test('深图低分直接降档，不留情面', () => {
-  const { profile } = fresh();
-  recordScore(profile, { key: '金融', score: 2, depth: 6 });
-  const est = resolveEstimate(profile, '金融');
-  assert.equal(est.recommendedDepth, 2);
-  assert.equal(est.censored, false);
+test('模型名归一化：同一模型的不同写法落到同一层', () => {
+  assert.equal(normalizeModel('Claude Opus 4.5 (High)'), 'claude-opus-4-5');
+  assert.equal(normalizeModel('claude-opus-4-5-20251101'), 'claude-opus-4-5');
+  assert.equal(normalizeModel('  GPT_5  '), 'gpt-5');
+  assert.equal(normalizeModel(''), 'unknown');
 });
 
 test('模型分层：同一领域不同模型互不污染', () => {
   const { profile } = fresh();
-  recordScore(profile, { key: '编程', score: 10, depth: 2, model: 'sonnet', at: '2026-01-01T00:00:00Z' });
-  recordScore(profile, { key: '编程', score: 8, depth: 6, model: 'opus', at: '2026-02-01T00:00:00Z' });
-  assert.equal(resolveEstimate(profile, '编程', { model: 'sonnet' }).estimate, 10);
-  assert.equal(resolveEstimate(profile, '编程', { model: 'opus' }).estimate, 8);
+  recordScore(profile, { key: '编程', score: 10, depth: 2, model: 'Sonnet', at: '2026-01-01T00:00:00Z' });
+  recordScore(profile, { key: '编程', score: 4, depth: 6, model: 'Claude Opus 4.5 (High)', at: '2026-02-01T00:00:00Z' });
+  assert.equal(resolveEstimate(profile, '编程', { model: 'sonnet' }).recommendedDepth, 5);
+  const opus = resolveEstimate(profile, '编程', { model: 'claude-opus-4-5-20251101' });
+  assert.equal(opus.recommendedDepth, 6);
+  assert.equal(opus.usedModel, 'claude-opus-4-5');
   // 没见过的模型退回全部观测，而不是当成空白重建
   const unknown = resolveEstimate(profile, '编程', { model: 'qwen' });
   assert.equal(unknown.usedModel, null);
@@ -124,7 +123,7 @@ test('前缀回退：子领域无记录时继承最近祖先', () => {
   const est = resolveEstimate(profile, '餐饮/服务员');
   assert.equal(est.inherited, true);
   assert.equal(est.matchedKey, '餐饮');
-  assert.equal(est.estimate, 6);
+  assert.equal(est.recommendedDepth, 4);
 });
 
 test('回写：上级领域获得折半权重的观测并标注来源', () => {

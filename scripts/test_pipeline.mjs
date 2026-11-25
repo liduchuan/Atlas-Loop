@@ -119,6 +119,19 @@ test('推进边成环被拦截；显式 kind: "feedback" 回路放行且不虚�
     () => validateAndEnrich(tooShallow),
     /只有 2 阶/
   );
+
+  // editor 锚点已移除：给出改用 source 的明确提示
+  const withEditor = structuredClone(withFeedback);
+  withEditor.nodes[1].anchors = [{ kind: 'editor', label: '入口', absPath: '/tmp/x.ts', line: 1 }];
+  assert.throws(() => validateAndEnrich(withEditor), /不再支持 editor 锚点.*source/);
+
+  // 脉络 id 缺失或重复都被拦截
+  const dupStream = structuredClone(withFeedback);
+  dupStream.streams.push({ id: 's1', title: '重复' });
+  assert.throws(() => validateAndEnrich(dupStream), /脉络 id 重复/);
+  const noStreamId = structuredClone(withFeedback);
+  noStreamId.streams.push({ title: '无 id' });
+  assert.throws(() => validateAndEnrich(noStreamId), /每条脉络都必须有 id/);
 });
 
 test('linkChildAtlas 回写父图并同步消除未探索线索；packAtlasZip 离线打包保留 hljs', () => {

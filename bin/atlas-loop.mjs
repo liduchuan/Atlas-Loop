@@ -11,9 +11,9 @@ const PKG_ROOT = path.resolve(__dirname, '..');
 function readVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'));
-    return pkg.version || '0.1.12';
+    return pkg.version || 'unknown';
   } catch (_) {
-    return '0.1.12';
+    return 'unknown';
   }
 }
 

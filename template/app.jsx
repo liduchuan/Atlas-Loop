@@ -57,8 +57,6 @@ const I18N_DICT = {
     copyBtn: '复制提示词',
     copiedBtn: '已复制',
     copySnippet: '复制片段',
-    openInEditor: '在编辑器中打开',
-    editorConfirmHint: '首次点击时浏览器可能会请求打开外部编辑器权限；若文件移动请重新生成。',
     recursiveUsageHint: '将下方提示词发送给 AI，即可围绕当前节点递归生成下一层独立交互式 HTML 子地图：',
     whatItDoes: '核心说明',
     whyItMatters: '关键价值',
@@ -127,8 +125,6 @@ const I18N_DICT = {
     copyBtn: 'Copy Prompt',
     copiedBtn: 'Copied',
     copySnippet: 'Copy Snippet',
-    openInEditor: 'Open in Editor',
-    editorConfirmHint: 'Your browser may ask permission to open the external editor. Regenerate if files move.',
     recursiveUsageHint: 'Send this prompt to your AI agent to generate a linked child HTML atlas for this node:',
     whatItDoes: 'Summary',
     whyItMatters: 'Why It Matters',
@@ -2320,29 +2316,6 @@ function AtlasCanvasApp({ data }) {
                   {drawerItem.anchors.map((anc, i) => (
                     <div key={i} className="atlas-anchor-card" data-testid="anchor-item">
                       <div className="atlas-anchor-label">{anc.label}</div>
-
-                      {anc.kind === 'editor' && (
-                        <div className="atlas-anchor-editor">
-                          <code translate="no">
-                            {anc.filePath}:{anc.line || 1}
-                            {anc.symbol ? ` (${anc.symbol})` : ''}
-                          </code>
-                          {anc.unsupportedNote ? (
-                            <div className="atlas-unverified-note">{anc.unsupportedNote}</div>
-                          ) : (
-                            <>
-                              <a
-                                href={anc.editorUri}
-                                data-testid="editor-jump-link"
-                                className="atlas-editor-btn"
-                              >
-                                {t.openInEditor} ({(anc.editor || 'vscode').toUpperCase()})
-                              </a>
-                              <div className="atlas-editor-hint">{t.editorConfirmHint}</div>
-                            </>
-                          )}
-                        </div>
-                      )}
 
                       {anc.kind === 'snippet' && (
                         <AnchorSnippet

@@ -8,20 +8,39 @@ export const MIN_DEPTH = 2;
 export const MAX_DEPTH = 6;
 export const SCORE_OPTIONS = [2, 4, 6, 8, 10];
 
-// 深度 ↔ 评分互为反函数：depth = score/2 + 1
-export function scoreToDepth(score) {
+// 五档体感是相对于「这张图」的反馈，不是绝对能力分：
+//   2 分 卡壳要退一阶 → -1；4 分 正合适 → 0；6 分 想再深一阶 → +1；
+//   8 分 偏浅可跳过铺垫 → +2；10 分 已很熟直奔第一性原理 → +3
+// 下张图的目标深度 = 本张图深度 + 偏移，夹在 2–6 阶。
+export const SCORE_DELTA = { 2: -1, 4: 0, 6: 1, 8: 2, 10: 3 };
+
+export function clampDepth(depth) {
+  const d = Number(depth);
+  if (!Number.isFinite(d)) return MIN_DEPTH;
+  return Math.max(MIN_DEPTH, Math.min(MAX_DEPTH, d));
+}
+
+// 一条观测（在 depth 阶的图上给了 score 分）指向的舒适深度
+export function targetDepthOf(score, depth) {
   const s = Number(score);
-  if (!Number.isFinite(s)) return MIN_DEPTH;
-  return Math.max(MIN_DEPTH, Math.min(MAX_DEPTH, Math.round(s / 2) + 1));
+  const delta = SCORE_DELTA[s];
+  if (delta === undefined) return null;
+  const d = Number(depth);
+  // 极早期的观测可能缺 depth：退回按 3 阶起步的图理解
+  return clampDepth((Number.isInteger(d) ? d : 3) + delta);
 }
 
-export function depthToScore(depth) {
-  return Math.max(0, (Number(depth) - 1) * 2);
-}
-
-// 一张 depth 阶的图最多只能测到 depthToScore(depth) 分：再往上问不出来
-export function depthCeiling(depth) {
-  return depthToScore(depth);
+// 模型名归一化：同一模型的不同写法（大小写、空格、推理档位括注、日期快照、4.5 与 4-5）落到同一层
+export function normalizeModel(name) {
+  const s = String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/[\s_.]+/g, '-')
+    .replace(/-?\d{8}$/, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return s || 'unknown';
 }
 
 export function splitKey(key) {
@@ -46,7 +65,7 @@ export function writeBackWeight(level) {
 
 // 时间衰减与层级衰减共用 0.5：越远的证据越轻。最新一条的权重必然大于
 // 所有更早观测之和，所以方向由最近一次评分决定，幅度仍被历史拖住——
-// 从 2 分跳到 6 分只会先推到 4 分，要连续两次才到 6 分。
+// 一次跳涨不会一步到顶，要连续两次才走完。
 export const RECENCY_DECAY = 0.5;
 
 export function recencyWeights(observations) {
@@ -61,12 +80,9 @@ export function recencyWeights(observations) {
   }));
 }
 
-// 估计值吸附到最近的合法档位；正好落在中点时取下限——估计本身就是下界
-export function nearestOption(value) {
-  return SCORE_OPTIONS.reduce(
-    (best, opt) => (Math.abs(opt - value) < Math.abs(best - value) ? opt : best),
-    SCORE_OPTIONS[0]
-  );
+// 加权深度取整到合法阶数；正好落在 .5 时取下限——宁可略浅，不要跨度过大
+export function roundDepth(value) {
+  return clampDepth(Math.ceil(Number(value) - 0.5));
 }
 
 export function profilePath(env = process.env) {
@@ -182,8 +198,9 @@ export function findSimilarKeys(profile, key, limit = 8) {
 /**
  * 解析某个领域的当前档位与已学知识版图。
  * - 精确命中优先；否则回溯到最长前缀祖先，并标记 inherited。
- * - model 给定时只统计该模型的观测：同一个学习者在弱模型上测不出高分，
- *   混在一起会把均值拉低，掩盖真实能力。
+ * - model 给定时只统计该模型（归一化后）的观测：弱模型画不出的深度
+ *   会让体感偏差，混在一起会掩盖真实位置。没见过的模型退回全部观测。
+ * - estimate 是加权后的舒适深度（保留一位小数），recommendedDepth 是取整后的下张图阶数。
  */
 export function resolveEstimate(profile, key, { model = null } = {}) {
   const chain = ancestorKeys(key);
@@ -204,10 +221,11 @@ export function resolveEstimate(profile, key, { model = null } = {}) {
       matchedKey: null,
       inherited: false,
       estimate: null,
-      censored: false,
       observationCount: 0,
       models: [],
+      usedModel: null,
       recommendedDepth: 3,
+      last: null,
       relatedAtlases,
       knownConcepts,
       similarKeys: findSimilarKeys(profile, key),
@@ -215,31 +233,44 @@ export function resolveEstimate(profile, key, { model = null } = {}) {
   }
 
   const all = observationsOf(profile, matched);
-  const used = model ? all.filter((o) => o.model === model) : all;
-  const pool = used.length > 0 ? used : all;
+  const wanted = model ? normalizeModel(model) : null;
+  const used = wanted ? all.filter((o) => normalizeModel(o.model) === wanted) : all;
+  const pool = (used.length > 0 ? used : all).filter((o) => targetDepthOf(o.score, o.depth) !== null);
+  if (pool.length === 0) {
+    return {
+      key,
+      matchedKey: matched,
+      inherited: matched !== key,
+      estimate: null,
+      observationCount: 0,
+      models: [...new Set(all.map((o) => normalizeModel(o.model)))],
+      usedModel: null,
+      recommendedDepth: 3,
+      last: null,
+      relatedAtlases,
+      knownConcepts,
+      similarKeys: [],
+    };
+  }
 
-  // 按时间衰减做加权平均，再吸附回合法档位。中位数在两三条观测时会锁死在
-  // 低位、读不出进步；加权平均让最近的评分主导方向，历史只压住幅度。
+  // 每条观测先换算成「它指向的舒适深度」，再按时间衰减加权平均：
+  // 最近一次评分主导方向，历史只压住幅度。
   const weighted = recencyWeights(pool);
   const totalWeight = weighted.reduce((sum, o) => sum + o.weight, 0);
-  const raw = weighted.reduce((sum, o) => sum + Number(o.score) * o.weight, 0) / totalWeight;
-  const estimate = nearestOption(raw);
-  // 有顶格观测且分数不低于估计值时，真实能力只会更高：估计是下界
-  const censored = pool.some((o) => o.censored && Number(o.score) >= estimate);
-  // 深度是分数的反函数：反解即可。分数集离散，顶格时反解必然比实测图深一阶，
-  // 不能再额外 +1，否则同一份证据被抬高两次
-  const recommendedDepth = Math.max(MIN_DEPTH, Math.min(MAX_DEPTH, scoreToDepth(estimate)));
+  const raw =
+    weighted.reduce((sum, o) => sum + targetDepthOf(o.score, o.depth) * o.weight, 0) / totalWeight;
+  const latest = weighted[weighted.length - 1];
 
   return {
     key,
     matchedKey: matched,
     inherited: matched !== key,
-    estimate,
-    censored,
+    estimate: Math.round(raw * 10) / 10,
     observationCount: pool.length,
-    models: [...new Set(all.map((o) => o.model).filter(Boolean))],
-    usedModel: model && used.length > 0 ? model : null,
-    recommendedDepth,
+    models: [...new Set(all.map((o) => normalizeModel(o.model)))],
+    usedModel: wanted && used.length > 0 ? wanted : null,
+    recommendedDepth: roundDepth(raw),
+    last: { score: Number(latest.score), depth: Number(latest.depth), at: latest.at || null },
     relatedAtlases,
     knownConcepts,
     similarKeys: [],
@@ -258,9 +289,7 @@ export function recordScore(
   if (!Number.isInteger(d) || d < MIN_DEPTH || d > MAX_DEPTH) {
     throw new Error(`depth 必须是 ${MIN_DEPTH}–${MAX_DEPTH} 的整数，收到 "${depth}"`);
   }
-  const ceiling = depthCeiling(d);
-  // 严格大于才算顶格：恰好测到上限说明这张图对学习者来说偏难，不构成更高能力的证据
-  const censored = s > ceiling;
+  const targetDepth = targetDepthOf(s, d);
 
   const targets = ancestorKeys(key);
   if (targets.length === 0) throw new Error('domain 不能为空');
@@ -274,10 +303,8 @@ export function recordScore(
       at,
       score: s,
       depth: d,
-      model: model || 'unknown',
+      model: normalizeModel(model),
       weight: level === 0 ? 1 : writeBackWeight(level),
-      censored,
-      ceiling,
     };
     if (level > 0) {
       obs.source = 'write-back';
@@ -300,7 +327,7 @@ export function recordScore(
     }
   }
 
-  return { written, censored, ceiling };
+  return { written, targetDepth };
 }
 
 function parseAtlasJsonFromHtml(htmlPath) {
@@ -401,7 +428,6 @@ export function listEntries(profile) {
         key,
         observations: obs.length,
         estimate: resolved.estimate,
-        censored: resolved.censored,
         depth: resolved.recommendedDepth,
         models: resolved.models,
         updated: entry.updated || null,
@@ -441,7 +467,6 @@ export function renderDashboardHtml(profile, { profileFile = '' } = {}) {
     domainSeries.push({
       key,
       estimate: est.estimate,
-      censored: est.censored,
       recommendedDepth: est.recommendedDepth,
       models: est.models,
       observationCount: obs.length,
@@ -451,10 +476,9 @@ export function renderDashboardHtml(profile, { profileFile = '' } = {}) {
         idx: idx + 1,
         at: String(o.at || '').slice(0, 10),
         score: Number(o.score),
-        depth: scoreToDepth(o.score),
-        mapDepth: Number(o.depth || scoreToDepth(o.score)),
-        model: o.model || 'unknown',
-        censored: Boolean(o.censored),
+        depth: targetDepthOf(o.score, o.depth) ?? clampDepth(o.depth),
+        mapDepth: Number(o.depth) || null,
+        model: normalizeModel(o.model),
         source: o.source || 'self',
       })),
     });
@@ -854,9 +878,9 @@ export function renderDashboardHtml(profile, { profileFile = '' } = {}) {
           c.setAttribute('cx', x.toFixed(1));
           c.setAttribute('cy', y.toFixed(1));
           c.setAttribute('r', '3.5');
-          c.setAttribute('fill', p.censored ? '#b45309' : '#18181b');
+          c.setAttribute('fill', '#18181b');
           const title = document.createElementNS(ns, 'title');
-          title.textContent = (p.at || ('#' + p.idx)) + ' · ' + p.score + '分（' + p.depth + '阶）· ' + p.model;
+          title.textContent = (p.at || ('#' + p.idx)) + ' · ' + (p.mapDepth ? '在 ' + p.mapDepth + ' 阶图上' : '') + '自评 ' + p.score + ' 分 → 指向 ' + p.depth + ' 阶 · ' + p.model;
           c.appendChild(title);
           svg.appendChild(c);
         });
@@ -876,7 +900,7 @@ export function renderDashboardHtml(profile, { profileFile = '' } = {}) {
           top.appendChild(el('div', 'domain-name', d.key));
           const badges = el('div', 'badge-row');
           badges.appendChild(el('span', 'pill pill-dark', '建议 ' + d.recommendedDepth + ' 阶'));
-          badges.appendChild(el('span', 'pill', d.estimate + ' 分' + (d.censored ? '+' : '')));
+          badges.appendChild(el('span', 'pill', '舒适深度 ' + d.estimate));
           if (!d.hasDirect) badges.appendChild(el('span', 'pill', '上级汇聚'));
           top.appendChild(badges);
           card.appendChild(top);
@@ -1053,10 +1077,10 @@ export function main(argv = process.argv) {
       return;
     }
     const src = result.inherited ? `（继承自 ${result.matchedKey}）` : '';
-    const bound = result.censored ? '（下界，真实能力更高）' : '';
+    const last = result.last ? `；最近一次：在 ${result.last.depth} 阶图上自评 ${result.last.score} 分` : '';
     console.log(
-      `${args.domain} 估计 ${result.estimate} 分${bound}${src}，` +
-        `建议知识深度 ${result.recommendedDepth} 阶；共 ${result.observationCount} 条观测。`
+      `${args.domain}${src} 建议知识深度 ${result.recommendedDepth} 阶` +
+        `（加权舒适深度 ${result.estimate}，共 ${result.observationCount} 条观测${last}）。`
     );
     if (result.relatedAtlases.length > 0) {
       console.log(
@@ -1074,8 +1098,8 @@ export function main(argv = process.argv) {
       process.exit(1);
     }
     const profile = loadProfile(file);
-    const model = args.model || 'unknown';
-    const { written, censored, ceiling } = recordScore(profile, {
+    const model = normalizeModel(args.model);
+    const { written, targetDepth } = recordScore(profile, {
       key: args.domain,
       score: args.score,
       depth: args.depth,
@@ -1086,14 +1110,13 @@ export function main(argv = process.argv) {
     const next = resolveEstimate(profile, args.domain, { model });
     if (args.json) {
       console.log(
-        JSON.stringify({ ok: true, written, censored, ceiling, nextDepth: next.recommendedDepth, file }, null, 2)
+        JSON.stringify({ ok: true, written, model, targetDepth, nextDepth: next.recommendedDepth, file }, null, 2)
       );
       return;
     }
     console.log(
-      `已记录 ${args.domain} = ${args.score} 分（${args.depth} 阶，测到上限 ${ceiling}${
-        censored ? '，顶格：这张图不够测' : ''
-      }）；下张图建议 ${next.recommendedDepth} 阶`
+      `已记录 ${args.domain}：在 ${args.depth} 阶图上自评 ${args.score} 分（本次指向 ${targetDepth} 阶，模型 ${model}）；` +
+        `结合历史，下张图建议 ${next.recommendedDepth} 阶`
     );
     if (written.length > 1) {
       const up = written
@@ -1169,9 +1192,7 @@ export function main(argv = process.argv) {
     }
     for (const r of rows) {
       console.log(
-        `${r.key}\t${r.estimate === null ? '-' : r.estimate} 分${
-          r.censored ? '+' : ''
-        }\t深度 ${r.depth} 阶\t${r.observations} 条\t${r.models.join(', ')}`
+        `${r.key}\t建议 ${r.depth} 阶\t${r.observations} 条\t模型：${r.models.join(', ') || '-'}`
       );
     }
     if ((profile.atlases || []).length > 0) {

@@ -12,7 +12,6 @@
     "audience": "已会用半自动咖啡机、想弄明白为什么好喝或难喝的人",
     "drillDownTarget": "平刀与锥刀粉碎几何学与粒径控制",
     "parentMapHtml": "/",
-    "editor": "vscode",
     "uncoveredScopes": [
       "磨豆机电机扭矩与热量积累对粒径一致性的影响未在此展开"
     ],

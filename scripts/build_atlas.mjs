@@ -21,9 +21,13 @@ export const VALID_ROLES = new Set([
 export const VALID_EDGE_KINDS = new Set(['progression', 'feedback']);
 
 const SECRET_PATTERNS = [
-  /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+  /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9]{24,}\b/,
+  /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}/,
   /\bghp_[A-Za-z0-9]{30,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{30,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{35}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
 ];
 
@@ -88,20 +92,6 @@ export function slugify(input, fallback = 'subject') {
     .replace(/^-|-$/g, '')
     .slice(0, 48);
   return s || fallback;
-}
-
-function encodeEditorUri(absPath, line = 1, editor = 'vscode') {
-  const normalized = absPath.replace(/\\/g, '/');
-  const encodedSegments = normalized
-    .split('/')
-    .map((seg, idx) => {
-      if (idx === 0 && /^[A-Za-z]:$/.test(seg)) return seg;
-      return encodeURIComponent(seg);
-    })
-    .join('/');
-  const pathPart = encodedSegments.startsWith('/') ? encodedSegments : `/${encodedSegments}`;
-  const scheme = editor === 'zed' ? 'zed' : 'vscode';
-  return `${scheme}://file${pathPart}:${Math.max(1, Number(line) || 1)}:1`;
 }
 
 function escapeScript(source) {
@@ -174,7 +164,15 @@ export function validateAndEnrich(data) {
 
   const streams = Array.isArray(data.streams) ? data.streams : [];
   if (streams.length === 0) errors.push('data.streams 中至少需要一条脉络');
-  const streamIds = new Set(streams.map((s) => s.id));
+  const streamIds = new Set();
+  for (const s of streams) {
+    if (!s || !s.id) {
+      errors.push('每条脉络都必须有 id');
+      continue;
+    }
+    if (streamIds.has(s.id)) errors.push(`脉络 id 重复：${s.id}`);
+    streamIds.add(s.id);
+  }
 
   const nodes = Array.isArray(data.nodes) ? data.nodes : [];
   if (nodes.length === 0) errors.push('data.nodes 中至少需要一个节点');
@@ -205,8 +203,12 @@ export function validateAndEnrich(data) {
     if (!Array.isArray(anchors)) return;
     for (const anc of anchors) {
       if (!anc || typeof anc !== 'object') continue;
-      if (!['editor', 'snippet', 'link', 'source'].includes(anc.kind)) {
-        errors.push(`${ownerLabel}：无效的 anchor.kind "${anc.kind}"`);
+      if (!['snippet', 'link', 'source'].includes(anc.kind)) {
+        errors.push(
+          anc.kind === 'editor'
+            ? `${ownerLabel}：不再支持 editor 锚点；本地文件位置请改用 source，如 { "kind": "source", "label": "入口函数", "citation": "src/app.ts:42" }`
+            : `${ownerLabel}：无效的 anchor.kind "${anc.kind}"，必须是 snippet、link 或 source`
+        );
         continue;
       }
       if (anc.kind === 'snippet' && anc.language != null && anc.language !== '') {
@@ -215,30 +217,6 @@ export function validateAndEnrich(data) {
           errors.push(`${ownerLabel}：snippet.language 必须是语言 id 或别名`);
         } else if (manifestAliases && !PLAIN_LANGUAGES.has(hint) && hint !== 'auto' && !manifestAliases[hint]) {
           warnings.push(`${ownerLabel}：snippet.language "${anc.language}" 没有对应语法，片段会保持纯文本`);
-        }
-      }
-      if (anc.kind === 'editor') {
-        if (!anc.absPath || !path.isAbsolute(anc.absPath)) {
-          errors.push(`${ownerLabel}：editor 锚点的 absPath 必须是已验证的绝对路径`);
-          continue;
-        }
-        if (!fs.existsSync(anc.absPath) || !fs.statSync(anc.absPath).isFile()) {
-          errors.push(`${ownerLabel}：editor 锚点指向的文件不存在：${anc.absPath}`);
-          continue;
-        }
-        const totalLines = fs.readFileSync(anc.absPath, 'utf8').split(/\r?\n/).length;
-        const lineNum = Number(anc.line || 1);
-        if (lineNum < 1 || lineNum > totalLines) {
-          errors.push(
-            `${ownerLabel}：editor 锚点行号 ${lineNum} 超出 ${anc.absPath} 的范围（1..${totalLines}）`
-          );
-          continue;
-        }
-        const ed = anc.editor === 'zed' ? 'zed' : meta.editor === 'zed' ? 'zed' : 'vscode';
-        anc.editor = ed;
-        anc.editorUri = encodeEditorUri(anc.absPath, lineNum, ed);
-        if (anc.editorUri.startsWith('file://')) {
-          errors.push(`${ownerLabel}：编辑器跳转禁止使用裸 file:// 链接`);
         }
       }
     }

@@ -117,7 +117,7 @@ function resolveLocalHtmlRef(ref, baseHtmlAbsPath) {
   if (!ref || typeof ref !== 'string') return null;
   const trimmed = ref.trim();
   if (!trimmed) return null;
-  if (/^(https?:|mailto:|javascript:|data:|vscode:|zed:)/i.test(trimmed)) return null;
+  if (/^(https?:|mailto:|javascript:|data:)/i.test(trimmed)) return null;
 
   let candidate;
   if (trimmed.startsWith('file://')) {

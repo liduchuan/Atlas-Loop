@@ -8,6 +8,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
+const PLAYWRIGHT_CORE_VERSION = '1.65.1';
+// 退出码 2 = 环境无法运行浏览器校验（缺依赖 / 无网络 / 无浏览器），不是地图本身有问题
+const EXIT_ENV_UNAVAILABLE = 2;
 
 function parseArgs(argv) {
   const args = {};
@@ -44,8 +47,14 @@ async function resolvePlaywrightChromium() {
     }
   }
 
+  // 缺依赖时才安装：锁定版本、显式告知、可用 ATLAS_LOOP_NO_INSTALL=1 关闭
+  if (process.env.ATLAS_LOOP_NO_INSTALL === '1') {
+    throw new Error('未找到 playwright-core，且 ATLAS_LOOP_NO_INSTALL=1 禁止自动安装');
+  }
   const verifierDir = path.join(os.tmpdir(), 'atlas-loop-verifier');
   const entry = path.join(verifierDir, 'node_modules', 'playwright-core', 'index.mjs');
+  const spec = `playwright-core@${PLAYWRIGHT_CORE_VERSION}`;
+  console.error(`[atlas-loop] 未找到 playwright-core，正在安装 ${spec} 到 ${verifierDir}（需要网络）…`);
   fs.mkdirSync(verifierDir, { recursive: true });
   fs.writeFileSync(
     path.join(verifierDir, 'package.json'),
@@ -53,9 +62,9 @@ async function resolvePlaywrightChromium() {
     'utf8'
   );
   try {
-    execSync(`bun add --cwd "${verifierDir}" playwright-core`, { stdio: 'pipe' });
+    execSync(`bun add --cwd "${verifierDir}" ${spec}`, { stdio: 'pipe' });
   } catch (_) {
-    execSync(`npm install --prefix "${verifierDir}" playwright-core --no-save --silent`, {
+    execSync(`npm install --prefix "${verifierDir}" ${spec} --no-save --silent`, {
       stdio: 'pipe',
     });
   }
@@ -129,13 +138,29 @@ async function main() {
   const htmlPath = path.resolve(args.html);
   assert(fs.existsSync(htmlPath), `未找到 HTML 文件：${htmlPath}`);
 
-  const chromium = await resolvePlaywrightChromium();
-  const executablePath = findLocalChromiumExecutable();
-
-  const browser = await chromium.launch({
-    headless: true,
-    ...(executablePath ? { executablePath } : {}),
-  });
+  let browser;
+  try {
+    const chromium = await resolvePlaywrightChromium();
+    const executablePath = findLocalChromiumExecutable();
+    browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+    });
+  } catch (err) {
+    console.error(
+      JSON.stringify(
+        {
+          ok: false,
+          skipped: true,
+          reason: `无法启动无头浏览器，校验未运行：${String(err?.message || err).split('\n')[0]}`,
+          hint: '这是运行环境问题，不是地图错误。build_atlas 已完成 schema 与深度校验；交付时请注明「浏览器校验未运行」。',
+        },
+        null,
+        2
+      )
+    );
+    process.exit(EXIT_ENV_UNAVAILABLE);
+  }
 
   const checks = {};
   const pageErrors = [];
